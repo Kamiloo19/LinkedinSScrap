@@ -24,6 +24,18 @@ on:
         description: 'Time filter (past24h, pastWeek, any)'
         required: false
         default: ''
+      campaignId:
+        description: 'Dashboard campaign id (optional, for run attribution)'
+        required: false
+        default: ''
+      campaignName:
+        description: 'Dashboard campaign name (optional, for run attribution)'
+        required: false
+        default: ''
+      keywordVariants:
+        description: 'Comma-separated keyword variants (only applied for dashboard campaign runs)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -54,6 +66,14 @@ jobs:
         run: npx playwright install chromium
       
       - name: Create runtime config
+        env:
+          # Inputs are read via process.env so free text is never spliced into the shell or the script
+          KEYWORDS: ${{ github.event.inputs.keywords }}
+          LOCATION: ${{ github.event.inputs.location }}
+          RESULTS: ${{ github.event.inputs.results }}
+          TIME_POSTED: ${{ github.event.inputs.timePosted }}
+          CAMPAIGN_ID: ${{ github.event.inputs.campaignId }}
+          KEYWORD_VARIANTS: ${{ github.event.inputs.keywordVariants }}
         run: |
           # Start with default config
           if [ -f config.example.json ]; then
@@ -63,21 +83,22 @@ jobs:
           fi
           
           # Override with workflow inputs if provided
-          KEYWORDS="${{ github.event.inputs.keywords }}"
-          LOCATION="${{ github.event.inputs.location }}"
-          RESULTS="${{ github.event.inputs.results }}"
-          TIME_POSTED="${{ github.event.inputs.timePosted }}"
-          
           # Use Node.js to merge config
           node -e "
             const fs = require('fs');
             let config = {};
             try { config = JSON.parse(fs.readFileSync('config.json', 'utf-8')); } catch {}
-            
-            if ('$KEYWORDS') config.keywords = '$KEYWORDS';
-            if ('$LOCATION') config.location = '$LOCATION';
-            if ('$RESULTS' && !isNaN(parseInt('$RESULTS'))) config.resultsPerSession = parseInt('$RESULTS');
-            if ('$TIME_POSTED') config.timePosted = '$TIME_POSTED';
+            const { KEYWORDS, LOCATION, RESULTS, TIME_POSTED } = process.env;
+
+            if (KEYWORDS) config.keywords = KEYWORDS;
+            if (LOCATION) config.location = LOCATION;
+            if (RESULTS && !isNaN(parseInt(RESULTS))) config.resultsPerSession = parseInt(RESULTS);
+            if (TIME_POSTED) config.timePosted = TIME_POSTED;
+            // Dashboard campaigns search exactly their own variants (empty = keywords only)
+            if (process.env.CAMPAIGN_ID) {
+              config.keywordVariants = String(process.env.KEYWORD_VARIANTS || '')
+                .split(',').map((s) => s.trim()).filter(Boolean).slice(0, 30);
+            }
             
             // Always set headless and output
             config.headless = true;
@@ -91,21 +112,28 @@ jobs:
         run: npm run scrape:once
         env:
           LINKEDIN_COOKIE: ${{ secrets.LINKEDIN_COOKIE }}
+          # Passed as env (not interpolated into scripts) so free text stays inert
+          SCRAPE_CAMPAIGN_ID: ${{ github.event.inputs.campaignId }}
+          SCRAPE_CAMPAIGN_NAME: ${{ github.event.inputs.campaignName }}
       
       - name: Commit and push new CSVs
+        env:
+          KEYWORDS: ${{ github.event.inputs.keywords }}
+          LOCATION: ${{ github.event.inputs.location }}
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
           
           # Add any new/modified files in out/ and data/
           git add out/*.csv data/seen-jobs.json || true
+          # Dashboard metadata: run history and optional job-description sidecars
+          [ -f data/runs.jsonl ] && git add data/runs.jsonl || true
+          [ -d data/details ] && git add data/details || true
           
           # Check if there are changes to commit
           if git diff --staged --quiet; then
             echo "No new jobs found, nothing to commit"
           else
-            KEYWORDS="${{ github.event.inputs.keywords }}"
-            LOCATION="${{ github.event.inputs.location }}"
             MSG="🤖 Scrape: $(date +'%Y-%m-%d %H:%M')"
             if [ -n "$KEYWORDS" ]; then
               MSG="$MSG | $KEYWORDS"

@@ -32,12 +32,93 @@ This project is designed for **personal use** (your own job search), not for pro
 
 ---
 
+## Arcane | Job Intelligence dashboard
+
+A full job-search dashboard built on top of the scraper's own data. It reads the CSV exports in `out/`, runs scrapes through the existing pipeline and keeps your personal job-search data (saved jobs, notes, application tracker, campaigns) next to it. Everything shown comes from real exports and real runs; when a number can't be computed, the dashboard says so instead of estimating.
+
+| Page | What it does |
+|------|--------------|
+| Overview | KPIs (total, today, companies, campaigns, remote, posted in the last day, keyword matches, success rate), jobs over time, location, companies, skills, seniority and employment type |
+| Job Explorer | Sortable, paginated table with advanced filters, saved filter presets, column settings, bulk actions, CSV/JSON export and keyboard navigation (`j`/`k`, `Enter`, `s` save, `x` select) |
+| Job detail drawer | Full metadata, match breakdown, extracted skills, stored description, notes, save / applied / tracker actions |
+| Search Campaigns | Saved searches you can run, duplicate, pause and review; jobs and runs are attributed to their campaign |
+| Saved Jobs | Priority, tags, notes, quick filters and export |
+| Application Tracker | Kanban from Discovered to Offer with drag and drop, dates, follow-up reminders and interview notes; works without any scraped data |
+| Analytics | Collection activity, skill demand over time, skill and company intelligence, geography, remote listings, freshness, campaign performance, data health |
+| Scraper Activity | Live status and progress, execution history and a terminal-style log viewer |
+| Data Management | Dataset status, quality checks, duplicate detection, CSV import, exports, backups |
+| Settings | Appearance, scraper configuration (writes `config.json`), job-matching profile and weights, notifications, integrations status, privacy |
+
+### Run it
+
+```bash
+npm install                 # scraper + server (unchanged)
+npx playwright install chromium
+npm start                   # http://localhost:4001/dashboard/
+```
+
+The built dashboard is committed in `public/dashboard/`, so `npm start` serves it with no extra step. To work on the dashboard itself:
+
+```bash
+npm run dashboard:install   # once
+npm run dashboard:dev       # Vite on http://localhost:5173, proxies /api to npm start
+npm run dashboard:build     # rebuilds public/dashboard/
+```
+
+### Two modes
+
+- **Local server** (`npm start`): reads `out/` directly, starts runs through the shared run manager (one at a time, with a cooldown between manual runs), streams real logs, and stores personal data in `data/dashboard-state.json`.
+- **Static / Vercel**: if no server answers, the dashboard reads the committed exports from GitHub (`raw.githubusercontent.com`, cached in IndexedDB), shows GitHub Actions runs, and "Run now" dispatches the existing workflow via `api/trigger.js`. Personal data stays in the browser.
+
+### Files the dashboard adds
+
+| Path | Purpose | Committed |
+|------|---------|-----------|
+| `data/runs.jsonl` | One line per run: parameters, counters, outcome, CSV file | Yes (by the workflow) |
+| `data/details/*.json` | Full job descriptions per export (when job details are fetched) | Yes (by the workflow) |
+| `data/run-logs/*.jsonl` | Console output of server-started runs, with secrets redacted | No |
+| `data/dashboard-state.json` | Saved jobs, notes, tracker, campaigns, presets, settings | No |
+
+CSV exports keep the exact same columns. New exports now include the header row; older files that were written without it are still read correctly.
+
+### Beyond data engineering: finance, economics and other domains
+
+The scraper can search any job title; the default search is just "data engineer". To collect other fields, create a campaign in **Search Campaigns**. **New campaign** offers templates you can start from:
+
+| Template | Main keywords and variants |
+|----------|----------------------------|
+| Financial analyst | financial analyst, finance analyst, corporate finance analyst, business finance analyst |
+| FP&A and budgeting | fp&a analyst, financial planning analyst, budget analyst, finance business partner |
+| Investment and banking | investment analyst, investment banking analyst, equity research analyst, private equity analyst, m&a analyst |
+| Risk and quant | risk analyst, credit risk analyst, market risk analyst, quantitative analyst, actuarial analyst |
+| Economics and policy | economist, economic analyst, economic research analyst, policy analyst |
+| Accounting and audit | accountant, financial accountant, auditor, tax analyst |
+| Finance + data | financial data analyst, finance data analyst, financial reporting analyst, finance bi analyst |
+
+You add the location, and every field stays editable. Campaign runs use only the campaign's own include and exclude keywords, not the "senior"/"lead" exclusions from the default config.
+
+**Skills.** With "Fetch job details" on, each description is scanned for technologies and for over 70 finance, economics and accounting skills, such as Excel, VBA, SAP, Anaplan, Bloomberg, financial modelling, DCF, FP&A, P&L, IFRS, GAAP, Stata, EViews, R, econometrics, CFA and ACCA. Generic words are only counted in specific phrasings ("internal audit" rather than "audit logs"). Jobs collected earlier keep the skills they were saved with.
+
+**Domains.** Every job gets a domain from its title: data engineering, ML & AI, software, cloud, analytics & BI, finance & FP&A, investment & banking, risk & quant, accounting & audit, economics & policy, and more. Technical roles at finance companies ("Data Engineer, Finance") stay in their technical domain. Filter by domain in the Job Explorer, or use "Finance & economics" on the Overview's domain chart.
+
+### Job matching
+
+Fill in a profile under Settings → Job matching (titles, skills, locations, level, remote preference, employment types, companies). Each job gets a 0–100 score: a weighted average of only the criteria that could be checked for that job, with the reasons, matched skills and missing skills shown. It's a transparent keyword heuristic that runs locally and needs no AI service.
+
+### Configuration
+
+No new environment variables are required. Existing ones still apply: `LINKEDIN_COOKIE`, `SMTP_*`/`MAIL_*` (`.env`), `GITHUB_TOKEN` (Vercel, for `api/trigger.js`), `PORT`. Optional `config.json` keys: `saveJobDetails` (default `true`) and `minManualRunGapMinutes` (default `3`). Secrets are never sent to the browser; the dashboard only shows whether each one is set.
+
+---
+
 ## Project Structure
 
 ```text
 .
 ├── public/
-│   └── index.html          # Single-page UI (job form, exports, email scraper, about)
+│   ├── index.html          # Single-page UI (job form, exports, email scraper, about)
+│   └── dashboard/          # Built Arcane dashboard (served at /dashboard/)
+├── dashboard/              # Dashboard source (React + TypeScript + Vite + Tailwind)
 ├── api/
 │   └── trigger.js          # Vercel serverless: POST to trigger GitHub Actions workflow
 ├── src/
@@ -47,11 +128,12 @@ This project is designed for **personal use** (your own job search), not for pro
 │   ├── scraper.js          # Playwright logic for LinkedIn jobs
 │   ├── pipeline.js         # Runs scraper, writes CSV, optional email
 │   ├── fileWriter.js       # CSV writer (TechStack, SeniorityHint, IsEntryLevel)
-│   ├── techStack.js        # Tech stack extraction from job descriptions
+│   ├── techStack.js        # Skill extraction from job descriptions (tech, finance, economics, accounting)
 │   ├── mailer.js           # Email sender (optional)
 │   ├── config.js           # Config loader (.env + config.json)
 │   ├── deduplicator.js     # Cross-session dedup (jobId + link + title/company)
-│   └── scheduler.js        # Randomized scheduler for runSession()
+│   ├── scheduler.js        # Randomized scheduler for runSession()
+│   └── dashboard/          # Run manager, run records/logs, dashboard API routes
 ├── .github/workflows/
 │   └── scrape.yml          # Daily cron + workflow_dispatch; runs scrape, commits CSV
 ├── data/
@@ -91,7 +173,7 @@ Edit `config.json` as needed:
 - **location** – Default location (e.g. `"India"`, `"Remote"`).
 - **resultsPerSession** – Jobs per run (e.g. 40).
 - **timePosted** – `"past24h"`, `"pastWeek"`, or `"any"`.
-- **enrichJobDetails** – `true` to fetch each job page and extract tech stack (slower).
+- **enrichJobDetails** – `true` to fetch each job page and extract skills (slower).
 - **sessionsPerDay**, **minGapHours**, **maxGapHours** – Scheduler behaviour.
 - **headless** – `true` for headless Chromium.
 - **usePublicSearch** – `true` for no login; `false` to use LinkedIn cookie.
@@ -143,7 +225,7 @@ Runs multiple sessions per day according to `sessionsPerDay` and gap settings. S
 | ScrapedAt     | When we scraped it |
 | SeniorityHint | Detected level (entry/intern, mid/unspecified, senior) |
 | IsEntryLevel  | Boolean for entry-level/intern |
-| TechStack     | Comma-separated technologies from description |
+| TechStack     | Comma-separated skills from the description: technologies plus finance, economics and accounting skills (column name kept for compatibility) |
 
 ---
 

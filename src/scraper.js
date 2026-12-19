@@ -283,6 +283,13 @@ async function scrapeOnePage(page, limit) {
     } catch {
       // Last resort
       await sleep(3000);
+      // Make an empty page diagnosable instead of a silent "0 jobs"
+      const title = await page.title().catch(() => '');
+      console.warn(
+        `[scraper] No job cards on this page (page title: "${title.slice(0, 120)}"). ` +
+          'LinkedIn may have shown a sign-in or verification page instead of results, or the search has no matches. ' +
+          'If this repeats, wait a while before running again.'
+      );
     }
   }
 
@@ -301,8 +308,37 @@ export async function scrapeLinkedInJobs(options, globalSeenData = null) {
     includeKeywords = [],
     excludeKeywords = [],
     timePosted = 'any',
-    enrichJobDetails = false
+    enrichJobDetails = false,
+    // Optional, non-breaking hooks used by the dashboard run manager.
+    // `stats` is mutated with counters; `onProgress` receives progress events.
+    stats = null,
+    onProgress = null,
+    captureDescriptions = false
   } = options;
+
+  const st = stats || {};
+  Object.assign(st, {
+    queriesPlanned: 0,
+    queriesRun: 0,
+    pagesVisited: 0,
+    cardsSeen: 0,
+    filteredByLocation: 0,
+    filteredByKeyword: 0,
+    duplicatesInSession: 0,
+    duplicatesFromHistory: 0,
+    accepted: 0,
+    enrichAttempted: 0,
+    enrichFailed: 0,
+    errors: 0
+  });
+  const emit = (event) => {
+    if (typeof onProgress !== 'function') return;
+    try {
+      onProgress({ ...event, target: resultsPerSession, collected: st.accepted });
+    } catch {
+      // progress reporting must never break a scrape
+    }
+  };
 
   const browser = await chromium.launch({
     headless,
@@ -340,12 +376,17 @@ export async function scrapeLinkedInJobs(options, globalSeenData = null) {
   const sessionSeenTitleCompany = new Set();
   const jobsPerPage = 25; // LinkedIn shows ~25 jobs per page
 
+  st.queriesPlanned = queries.filter(Boolean).length;
+  emit({ phase: 'search', message: `Planned ${st.queriesPlanned} search quer${st.queriesPlanned === 1 ? 'y' : 'ies'} for "${location}"` });
+
   const desiredLocation = (location || '').toLowerCase().trim();
   const isRemoteSearch = /remote|anywhere|global|worldwide/.test(desiredLocation);
 
   for (const query of queries) {
     if (!query) continue;
     if (allJobs.length >= resultsPerSession) break;
+    st.queriesRun += 1;
+    emit({ phase: 'search', query, queryIndex: st.queriesRun, message: `Query ${st.queriesRun}/${st.queriesPlanned}: "${query}"` });
 
     // Increase max pages to ensure we get enough unique jobs (buffer for duplicates)
     const maxPages = Math.ceil(resultsPerSession / jobsPerPage) * 3;
@@ -369,6 +410,8 @@ export async function scrapeLinkedInJobs(options, globalSeenData = null) {
       await sleep(randomInRange(2000, 3500));
 
       const pageJobs = await scrapeOnePage(page, 100);
+      st.pagesVisited += 1;
+      st.cardsSeen += pageJobs.length;
 
       // Filter jobs by location to better respect the requested city/country.
       let filteredPageJobs = pageJobs;
@@ -395,6 +438,7 @@ export async function scrapeLinkedInJobs(options, globalSeenData = null) {
         });
       }
 
+      st.filteredByLocation += pageJobs.length - filteredPageJobs.length;
       const jobsBeforeThisPage = allJobs.length;
 
       const keywordFilteredJobs = filteredPageJobs.filter((job) => {
@@ -404,6 +448,7 @@ export async function scrapeLinkedInJobs(options, globalSeenData = null) {
         if (excludeKw.length > 0 && excludeKw.some((kw) => text.includes(kw))) return false;
         return true;
       });
+      st.filteredByKeyword += filteredPageJobs.length - keywordFilteredJobs.length;
 
       for (const job of keywordFilteredJobs) {
         if (!job.link) continue;
@@ -412,26 +457,41 @@ export async function scrapeLinkedInJobs(options, globalSeenData = null) {
 
         const jobId = job.jobId ? String(job.jobId) : null;
 
-        if (jobId && sessionSeenJobIds.has(jobId)) continue;
-        if (sessionSeenLinks.has(job.link)) continue;
-
         const titleCompanyKey = `${(job.title || '').toLowerCase()}|${(job.company || '').toLowerCase()}`;
-        if (sessionSeenTitleCompany.has(titleCompanyKey)) continue;
+        if (
+          (jobId && sessionSeenJobIds.has(jobId)) ||
+          sessionSeenLinks.has(job.link) ||
+          sessionSeenTitleCompany.has(titleCompanyKey)
+        ) {
+          st.duplicatesInSession += 1;
+          continue;
+        }
 
         // Skip if seen in previous sessions (global deduplication)
         if (globalSeenData) {
-          if (jobId && globalSeenData.jobIds?.has(jobId)) continue;
-          if (globalSeenData.links?.has(job.link)) continue;
-          if (globalSeenData.titleCompanyKeys?.has(titleCompanyKey)) continue;
+          if (
+            (jobId && globalSeenData.jobIds?.has(jobId)) ||
+            globalSeenData.links?.has(job.link) ||
+            globalSeenData.titleCompanyKeys?.has(titleCompanyKey)
+          ) {
+            st.duplicatesFromHistory += 1;
+            continue;
+          }
         }
 
         if (jobId) sessionSeenJobIds.add(jobId);
         sessionSeenLinks.add(job.link);
         sessionSeenTitleCompany.add(titleCompanyKey);
         allJobs.push(job);
+        st.accepted = allJobs.length;
 
         if (allJobs.length >= resultsPerSession) break;
       }
+      emit({
+        phase: 'search',
+        query,
+        message: `Page ${pageNum + 1} of "${query}": ${pageJobs.length} cards, ${allJobs.length - jobsBeforeThisPage} new (total ${allJobs.length}/${resultsPerSession})`
+      });
 
       if (allJobs.length === jobsBeforeThisPage) {
         noNewJobsCount++;
@@ -452,12 +512,18 @@ export async function scrapeLinkedInJobs(options, globalSeenData = null) {
   }
 
   console.log(`[scraper] Collected ${allJobs.length} unique jobs (requested: ${resultsPerSession})`);
+  emit({ phase: 'collected', message: `Collected ${allJobs.length} unique jobs (requested ${resultsPerSession})` });
 
   const nowIso = new Date().toISOString();
 
   // Optionally enrich with description -> tech stack (best-effort, can fail silently)
   if (enrichJobDetails && allJobs.length > 0) {
+    emit({ phase: 'enrich', message: `Fetching job details for ${allJobs.length} jobs` });
+    let enrichIndex = 0;
     for (const job of allJobs) {
+      enrichIndex += 1;
+      st.enrichAttempted += 1;
+      emit({ phase: 'enrich', enrichIndex, enrichTotal: allJobs.length, message: `Details ${enrichIndex}/${allJobs.length}: ${job.title || 'untitled'} @ ${job.company || 'unknown'}` });
       try {
         await page.goto(job.link, { waitUntil: 'domcontentloaded', timeout: 60_000 });
         await sleep(randomInRange(900, 1500));
@@ -478,7 +544,14 @@ export async function scrapeLinkedInJobs(options, globalSeenData = null) {
 
         const stack = extractTechStack(descriptionText);
         job.techStack = stack.join(', ');
-      } catch {
+        if (captureDescriptions && descriptionText) {
+          // Not written to the CSV (csv-writer only writes declared columns);
+          // the pipeline can store it in a sidecar file for the dashboard.
+          job.description = String(descriptionText).replace(/\s+\n/g, '\n').replace(/[ \t]+/g, ' ').trim().slice(0, 8000);
+        }
+      } catch (err) {
+        st.enrichFailed += 1;
+        emit({ phase: 'enrich', level: 'warn', message: `Detail fetch failed for ${job.link}: ${err?.message || 'unknown error'}` });
         job.techStack = job.techStack || '';
       }
 

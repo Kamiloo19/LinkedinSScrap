@@ -6,7 +6,7 @@ const config = loadConfig();
 
 async function runOnce() {
   try {
-    const { csvPath, jobs } = await runSession(config);
+    const { csvPath, jobs } = await runSession(config, { trigger: 'scheduler' });
     console.log(`[session] scraped ${jobs.length} jobs -> ${csvPath}`);
   } catch (err) {
     console.error('[session] failed', err);

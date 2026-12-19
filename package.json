@@ -6,7 +6,10 @@
   "scripts": {
     "start": "node src/server.js",
     "start:scheduler": "node src/main.js",
-    "scrape:once": "node src/runOnce.js"
+    "scrape:once": "node src/runOnce.js",
+    "dashboard:install": "npm --prefix dashboard install",
+    "dashboard:dev": "npm --prefix dashboard run dev",
+    "dashboard:build": "npm --prefix dashboard run build"
   },
   "dependencies": {
     "csv-writer": "^1.6.0",

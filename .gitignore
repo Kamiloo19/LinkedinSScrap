@@ -16,5 +16,12 @@ temp/
 .DS_Store
 Thumbs.db
 
+# Dashboard: personal state (saved jobs, tracker notes) and local run logs
+data/dashboard-state.json
+data/run-logs/
+dashboard/node_modules/
+
 # Note: out/*.csv and data/seen-jobs.json are NOT ignored
 # They are committed by GitHub Actions for the dashboard to display
+
+arcane-dashboard-files.zip

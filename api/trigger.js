@@ -14,7 +14,8 @@ export default async function handler(req, res) {
     return res.status(500).json({ error: 'GitHub token not configured' });
   }
 
-  const { keywords, location, results, timePosted } = req.body || {};
+  const { keywords, location, results, timePosted, campaignId, campaignName, keywordVariants } = req.body || {};
+  const clean = (v, max) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max) : '');
 
   try {
     const response = await fetch(
@@ -33,7 +34,13 @@ export default async function handler(req, res) {
             keywords: keywords || 'data engineer',
             location: location || 'India',
             results: String(results || 40),
-            timePosted: timePosted || 'past24h'
+            timePosted: timePosted || 'past24h',
+            // Optional dashboard attribution; empty strings are ignored by the workflow
+            campaignId: clean(campaignId, 80),
+            campaignName: clean(campaignName, 120),
+            keywordVariants: Array.isArray(keywordVariants)
+              ? keywordVariants.map((k) => clean(k, 120)).filter(Boolean).slice(0, 30).join(', ')
+              : ''
           }
         })
       }

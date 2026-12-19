@@ -3,9 +3,10 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
 import { loadConfig, ensureOutputDir } from './config.js';
-import { runSession } from './pipeline.js';
 import { buildScheduler, buildDailyIstScheduler } from './scheduler.js';
 import { getSeenJobsStats } from './deduplicator.js';
+import { createRunManager } from './dashboard/runManager.js';
+import { createDashboardRouter } from './dashboard/routes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -19,7 +20,9 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use(express.static(path.join(__dirname, '..', 'public')));
 app.use('/files', express.static(outputDir));
 
-let isRunning = false;
+// All runs (scheduler, legacy /api/run, dashboard) go through one manager so
+// they share the single-flight lock and show up in the dashboard with logs.
+const runManager = createRunManager({ getConfig: () => config });
 let lastRun = null;
 const sessionHistory = []; // Track all sessions with timestamps
 
@@ -37,29 +40,64 @@ function getTotalJobsToday() {
     .reduce((sum, s) => sum + (s.count || 0), 0);
 }
 
-async function runNow(override = {}) {
-  if (isRunning) {
-    return { status: 'busy' };
-  }
-
-  isRunning = true;
-  try {
-    const runConfig = { ...config, ...override };
-    const result = await runSession(runConfig);
+async function runNow(override = {}, meta = { trigger: 'legacy-ui' }) {
+  const result = await runManager.run(override, meta);
+  if (result.status === 'ok') {
     lastRun = {
-      at: new Date().toISOString(),
-      count: result.jobs.length,
+      at: result.at,
+      count: result.count,
       csvPath: result.csvPath
     };
     // Track this session
     sessionHistory.push({ ...lastRun });
     return { status: 'ok', ...lastRun };
-  } catch (err) {
-    return { status: 'error', message: err?.message || 'unknown error' };
-  } finally {
-    isRunning = false;
   }
+  if (result.status === 'busy') return { status: 'busy' };
+  return { status: 'error', message: result.message || 'unknown error' };
 }
+
+const dashboardRouter = createDashboardRouter({
+  getConfig: () => config,
+  updateConfig: (patch) => Object.assign(config, patch),
+  outputDir,
+  runManager
+});
+app.use('/api/dashboard', dashboardRouter);
+
+// The classic UI (public/index.html) calls /api/trigger and /api/find-email, which only
+// existed as Vercel functions, so they failed under `npm start` ("Cannot POST" HTML parsed
+// as JSON). Locally, /api/trigger starts a real local run instead of dispatching GitHub Actions.
+app.post('/api/trigger', (req, res) => {
+  const { keywords, location, results, timePosted } = req.body || {};
+  const kw = typeof keywords === 'string' && keywords.trim() ? keywords.trim() : config.keywords;
+  // Keep the configured variants only when searching the configured keywords;
+  // a different search should look for exactly what was typed.
+  const sameAsConfig = kw.toLowerCase() === String(config.keywords || '').trim().toLowerCase();
+  const body = {
+    keywords: kw,
+    keywordVariants: sameAsConfig ? config.keywordVariants || [] : [],
+    location: typeof location === 'string' && location.trim() ? location.trim() : config.location
+  };
+  if (results !== undefined && results !== '') body.resultsPerSession = Number(results);
+  if (timePosted) body.timePosted = timePosted;
+
+  const result = dashboardRouter.startManualRun(body, 'classic-ui');
+  setImmediate(() => {
+    if (result.status === 202) {
+      return res.json({ success: true, message: 'Scrape started on this computer. Follow it at /dashboard/#/scraper.' });
+    }
+    return res.status(result.status).json({ success: false, error: result.body.error });
+  });
+});
+
+app.post('/api/find-email', async (req, res) => {
+  try {
+    const { default: findEmail } = await import('../api/find-email.js');
+    await findEmail(req, res);
+  } catch (err) {
+    if (!res.headersSent) res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
 
 app.get('/api/status', (_req, res) => {
   const dedupStats = getSeenJobsStats();
@@ -67,7 +105,7 @@ app.get('/api/status', (_req, res) => {
   const jobsToday = getTotalJobsToday();
   
   res.json({
-    running: isRunning,
+    running: runManager.isRunning(),
     lastRun,
     sessionsToday,
     jobsToday,
@@ -117,7 +155,7 @@ app.post('/api/run', async (req, res) => {
   if (location) override.location = location;
   if (resultsPerSession) override.resultsPerSession = resultsPerSession;
 
-  if (isRunning) {
+  if (runManager.isRunning()) {
     return res.status(409).json({ status: 'busy' });
   }
 
@@ -156,12 +194,12 @@ function createSchedulerFromConfig(runFn) {
 }
 
 // Start scheduler for automatic sessions
-const scheduler = createSchedulerFromConfig(runNow);
+const scheduler = createSchedulerFromConfig(() => runNow({}, { trigger: 'scheduler' }));
 scheduler.start();
 
 const PORT = process.env.PORT || 4001;
 app.listen(PORT, () => {
   console.log(`UI and API running at http://localhost:${PORT}`);
   console.log(`CSV downloads served from /files`);
-  console.log(`\n📝 DEBUG MODE: All file uploads will be logged to console\n`);
+  console.log(`Arcane Job Intelligence dashboard: http://localhost:${PORT}/dashboard/`);
 });
