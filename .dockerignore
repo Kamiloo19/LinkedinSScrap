@@ -1,0 +1,14 @@
+.git
+.github
+node_modules
+dashboard
+frontend
+docs
+data
+out
+.env
+.env.*
+config.json
+*.log
+*.zip
+*.md

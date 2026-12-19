@@ -4,7 +4,7 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
-const CONFIG_PATH = path.resolve(process.cwd(), 'config.json');
+export const CONFIG_PATH = path.resolve(process.cwd(), process.env.CONFIG_PATH || 'config.json');
 
 const defaultConfig = {
   keywords: 'data engineer',
@@ -56,7 +56,7 @@ const defaultConfig = {
   timePosted: 'past24h',
   // Enrich each job by visiting the job page and extracting a best-effort tech stack from the description.
   enrichJobDetails: true,
-  outputDir: 'out',
+  outputDir: process.env.OUTPUT_DIR || 'out',
   // Optional keyword filters for smarter targeting
   // These can be overridden in config.json
   includeKeywords: [], // e.g. ["python", "spark", "etl"]

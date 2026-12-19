@@ -1,12 +1,13 @@
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
+import { CONFIG_PATH } from '../config.js';
 import { getSeenJobsStats } from '../deduplicator.js';
 import { writeCsv } from '../fileWriter.js';
 import { DATA_DIR, DETAILS_DIR, readRunRecords } from './runLog.js';
 
 const STATE_FILE = path.join(DATA_DIR, 'dashboard-state.json');
-const CONFIG_FILE = path.resolve(process.cwd(), 'config.json');
+const CONFIG_FILE = CONFIG_PATH;
 const MAX_RESULTS = 100;
 const TIME_POSTED = ['past24h', 'pastWeek', 'any'];
 

@@ -3,6 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import fs from 'fs';
 import { loadConfig, ensureOutputDir } from './config.js';
+import { createAuth } from './auth.js';
 import { buildScheduler, buildDailyIstScheduler } from './scheduler.js';
 import { getSeenJobsStats } from './deduplicator.js';
 import { createRunManager } from './dashboard/runManager.js';
@@ -15,6 +16,7 @@ const config = loadConfig();
 const outputDir = ensureOutputDir(config.outputDir);
 
 const app = express();
+app.use(createAuth());
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use(express.static(path.join(__dirname, '..', 'public')));
@@ -194,8 +196,12 @@ function createSchedulerFromConfig(runFn) {
 }
 
 // Start scheduler for automatic sessions
-const scheduler = createSchedulerFromConfig(() => runNow({}, { trigger: 'scheduler' }));
-scheduler.start();
+if (process.env.SCHEDULER_ENABLED === 'false') {
+  console.log('[scheduler] disabled (SCHEDULER_ENABLED=false)');
+} else {
+  const scheduler = createSchedulerFromConfig(() => runNow({}, { trigger: 'scheduler' }));
+  scheduler.start();
+}
 
 const PORT = process.env.PORT || 4001;
 app.listen(PORT, () => {
